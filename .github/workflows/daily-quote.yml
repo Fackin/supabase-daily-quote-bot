@@ -1,0 +1,94 @@
+name: Daily Quote Insert (Enhanced)
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+jobs:
+  daily-quote:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install jq
+        run: sudo apt-get install -y jq
+
+      - name: Pick random source
+        id: pick
+        run: |
+          sources=("zh-hitokoto" "zh-poem" "en-quotable" "en-zen")
+          picked=${sources[$RANDOM % ${#sources[@]}]}
+          echo "source=$picked" >> $GITHUB_OUTPUT
+
+      - name: Fetch quote
+        id: fetch
+        run: |
+          case "${{ steps.pick.outputs.source }}" in
+            zh-hitokoto)
+              data=$(curl -s https://v1.hitokoto.cn/)
+              echo "lang=zh" >> $GITHUB_OUTPUT
+              echo "content=$(echo $data | jq -r '.hitokoto')" >> $GITHUB_OUTPUT
+              echo "author=$(echo $data | jq -r '.from_who // empty')" >> $GITHUB_OUTPUT
+              echo "source=$(echo $data | jq -r '.from')" >> $GITHUB_OUTPUT
+              ;;
+            zh-poem)
+              data=$(curl -s https://v2.jinrishici.com/one.json)
+              echo "lang=zh" >> $GITHUB_OUTPUT
+              echo "content=$(echo $data | jq -r '.data.content')" >> $GITHUB_OUTPUT
+              echo "author=$(echo $data | jq -r '.data.origin.author')" >> $GITHUB_OUTPUT
+              echo "source=$(echo $data | jq -r '.data.origin.title')" >> $GITHUB_OUTPUT
+              ;;
+            en-quotable)
+              data=$(curl -s https://api.quotable.io/random)
+              echo "lang=en" >> $GITHUB_OUTPUT
+              echo "content=$(echo $data | jq -r '.content')" >> $GITHUB_OUTPUT
+              echo "author=$(echo $data | jq -r '.author')" >> $GITHUB_OUTPUT
+              echo "source=Quotable" >> $GITHUB_OUTPUT
+              ;;
+            en-zen)
+              data=$(curl -s https://zenquotes.io/api/random)
+              echo "lang=en" >> $GITHUB_OUTPUT
+              echo "content=$(echo $data | jq -r '.[0].q')" >> $GITHUB_OUTPUT
+              echo "author=$(echo $data | jq -r '.[0].a')" >> $GITHUB_OUTPUT
+              echo "source=ZenQuotes" >> $GITHUB_OUTPUT
+              ;;
+          esac
+
+      - name: Insert into Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          date=$(date -u +%F)
+
+          payload=$(jq -n \
+            --arg lang "${{ steps.fetch.outputs.lang }}" \
+            --arg content "${{ steps.fetch.outputs.content }}" \
+            --arg author "${{ steps.fetch.outputs.author }}" \
+            --arg source "${{ steps.fetch.outputs.source }}" \
+            --arg date "$date" \
+            '{
+              lang: $lang,
+              content: $content,
+              author: $author,
+              source: $source,
+              quote_date: $date
+            }')
+
+          status=$(curl -s -o response.json -w "%{http_code}" \
+            -X POST "$SUPABASE_URL/rest/v1/daily_quote" \
+            -H "apikey: $SUPABASE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_KEY" \
+            -H "Content-Type: application/json" \
+            -H "Prefer: resolution=merge-duplicates" \
+            -d "$payload")
+
+          if [ "$status" -ge 400 ]; then
+            echo "Insert failed"
+            cat response.json
+            exit 1
+          fi
+
+      - name: Notify on failure
+        if: failure()
+        run: echo "❌ Daily quote insert failed"
