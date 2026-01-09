@@ -16,7 +16,7 @@ jobs:
       - name: Pick random source
         id: pick
         run: |
-          sources=("zh-hitokoto" "zh-poem" "en-quotable" "en-zen")
+          sources=("zh-hitokoto" "zh-poem" "en-zen")
           picked=${sources[$RANDOM % ${#sources[@]}]}
           echo "source=$picked" >> $GITHUB_OUTPUT
 
